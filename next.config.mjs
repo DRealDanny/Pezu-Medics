@@ -4,6 +4,9 @@ const nextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {},
+  experimental: {
+    agentUpgrade: "security",
+  },
   images: {
     formats: ["image/avif", "image/webp"],
     qualities: [75, 82, 90],
