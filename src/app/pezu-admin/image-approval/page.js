@@ -17,8 +17,8 @@ function GroupApprovalCard({
   group,
   busyKey,
   serperConfigured,
-  onApproveUrl,
-  onUploadFile,
+  onRequestApproveUrl,
+  onRequestUploadFile,
   onResearch,
   onSkipToggle,
   onNotify,
@@ -46,13 +46,18 @@ function GroupApprovalCard({
   const badge = getCategoryBadge(group.category);
   const isBusy = busyKey === group.groupKey;
   const activePreviewUrl =
-    group.approvedUrl || group.products.find((p) => p.image && p.image.trim())?.image || "";
+    group.products.find((p) => p.image && p.image.trim())?.image || "";
 
   const toggleProductId = (id) => {
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
   };
+
+  const selectedProducts = useMemo(
+    () => group.products.filter((p) => selectedIds.includes(p.id)),
+    [group.products, selectedIds]
+  );
 
   const handlePaste = (e) => {
     const items = e.clipboardData?.items;
@@ -62,7 +67,7 @@ function GroupApprovalCard({
         const file = item.getAsFile();
         if (file) {
           e.preventDefault();
-          onUploadFile(group.groupKey, selectedIds, file);
+          onRequestUploadFile(group, selectedProducts, file);
           return;
         }
       }
@@ -74,7 +79,7 @@ function GroupApprovalCard({
     setDragOver(false);
     const file = e.dataTransfer?.files?.[0];
     if (file && file.type.startsWith("image/")) {
-      onUploadFile(group.groupKey, selectedIds, file);
+      onRequestUploadFile(group, selectedProducts, file);
     } else {
       onNotify("Drop an image file (PNG, JPG, WEBP).", "error");
     }
@@ -141,22 +146,44 @@ function GroupApprovalCard({
 
       {/* Active Image Banner if already assigned */}
       {activePreviewUrl && (
-        <div className={styles.activeImageBanner}>
-          <img src={activePreviewUrl} alt={group.displayName} className={styles.activeImageThumb} />
+        <div
+          className={styles.activeImageBanner}
+          style={
+            group.missingCount > 0
+              ? { background: "#fffbeb", borderColor: "#fde68a" }
+              : undefined
+          }
+        >
+          <img
+            src={activePreviewUrl}
+            alt={group.displayName}
+            className={styles.activeImageThumb}
+            style={group.missingCount > 0 ? { borderColor: "#fde68a" } : undefined}
+          />
           <div style={{ minWidth: 0, flex: 1 }}>
-            <div style={{ fontSize: "0.75rem", fontWeight: 700, color: "#047857" }}>
-              Active Catalog Image ({group.withImageCount}/{group.totalCount} products covered)
+            <div
+              style={{
+                fontSize: "0.75rem",
+                fontWeight: 700,
+                color: group.missingCount > 0 ? "#92400e" : "#047857",
+              }}
+            >
+              {group.missingCount > 0
+                ? `${group.withImageCount}/${group.totalCount} variant(s) covered — ${group.missingCount} remaining`
+                : `Active Catalog Image (${group.withImageCount}/${group.totalCount} products covered)`}
             </div>
             <div
               style={{
                 fontSize: "0.7rem",
-                color: "#065f46",
+                color: group.missingCount > 0 ? "#b45309" : "#065f46",
                 overflow: "hidden",
                 textOverflow: "ellipsis",
                 whiteSpace: "nowrap",
               }}
             >
-              {activePreviewUrl}
+              {group.missingCount > 0
+                ? "Approving below will only update the unchecked/missing variant(s)."
+                : activePreviewUrl}
             </div>
           </div>
         </div>
@@ -248,12 +275,20 @@ function GroupApprovalCard({
                 className={styles.candidateCard}
                 disabled={isBusy || selectedIds.length === 0}
                 onClick={() =>
-                  onApproveUrl(group.groupKey, selectedIds, cand.imageUrl, cand.thumbnailUrl || "")
+                  onRequestApproveUrl(group, selectedProducts, {
+                    imageUrl: cand.imageUrl,
+                    fallbackUrl: cand.thumbnailUrl || "",
+                    previewSrc,
+                    source: cand.source || "",
+                    width: cand.width || null,
+                    height: cand.height || null,
+                    title: cand.title || group.displayName,
+                  })
                 }
-                title={`Click to approve & apply to ${selectedIds.length} product(s)\nSource: ${cand.source || cand.imageUrl}`}
+                title={`Click to preview & confirm for ${selectedIds.length} product(s)\nSource: ${cand.source || cand.imageUrl}`}
               >
                 <span className={styles.candidatePickTag}>
-                  {isBusy ? "Saving…" : "Approve"}
+                  {isBusy ? "Saving…" : "Preview"}
                 </span>
                 {isBroken ? (
                   <div
@@ -317,7 +352,14 @@ function GroupApprovalCard({
           className={styles.tinyBtn}
           disabled={isBusy || !customUrl.trim() || selectedIds.length === 0}
           onClick={() => {
-            onApproveUrl(group.groupKey, selectedIds, customUrl.trim());
+            const trimmed = customUrl.trim();
+            onRequestApproveUrl(group, selectedProducts, {
+              imageUrl: trimmed,
+              fallbackUrl: "",
+              previewSrc: `/api/admin/image-proxy?url=${encodeURIComponent(trimmed)}`,
+              source: "Custom URL",
+              title: group.displayName,
+            });
             setCustomUrl("");
           }}
         >
@@ -330,7 +372,7 @@ function GroupApprovalCard({
           style={{ display: "none" }}
           onChange={(e) => {
             const f = e.target.files?.[0];
-            if (f) onUploadFile(group.groupKey, selectedIds, f);
+            if (f) onRequestUploadFile(group, selectedProducts, f);
             if (fileRef.current) fileRef.current.value = "";
           }}
         />
@@ -368,6 +410,9 @@ export default function ImageApprovalPage() {
   const [statusFilter, setStatusFilter] = useState("needs_image");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [currentPage, setCurrentPage] = useState(1);
+  const [pendingApproval, setPendingApproval] = useState(null);
+  const [confirmingSave, setConfirmingSave] = useState(false);
+  const [modalPreviewError, setModalPreviewError] = useState(false);
   const [toasts, setToasts] = useState([]);
 
   const showToast = (message, type = "success") => {
@@ -456,6 +501,99 @@ export default function ImageApprovalPage() {
     setAuthState({ checking: false, loggedIn: false, user: null });
   }
 
+  function closeConfirmModal() {
+    if (confirmingSave) return;
+    if (pendingApproval?.kind === "file" && pendingApproval.objectUrl) {
+      URL.revokeObjectURL(pendingApproval.objectUrl);
+    }
+    setPendingApproval(null);
+    setModalPreviewError(false);
+  }
+
+  useEffect(() => {
+    if (!pendingApproval) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        closeConfirmModal();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pendingApproval, confirmingSave]);
+
+  function openConfirmUrl(group, selectedProducts, meta) {
+    if (!selectedProducts || selectedProducts.length === 0) {
+      showToast("Select at least one product variant first.", "error");
+      return;
+    }
+    setModalPreviewError(false);
+    setPendingApproval({
+      kind: "url",
+      groupKey: group.groupKey,
+      groupDisplayName: group.displayName,
+      productIds: selectedProducts.map((p) => p.id),
+      products: selectedProducts,
+      imageUrl: meta.imageUrl,
+      fallbackUrl: meta.fallbackUrl || "",
+      previewSrc: meta.previewSrc,
+      source: meta.source || "",
+      width: meta.width || null,
+      height: meta.height || null,
+      title: meta.title || group.displayName,
+    });
+  }
+
+  function openConfirmFile(group, selectedProducts, file) {
+    if (!selectedProducts || selectedProducts.length === 0) {
+      showToast("Select at least one product variant first.", "error");
+      return;
+    }
+    const objectUrl = URL.createObjectURL(file);
+    setModalPreviewError(false);
+    setPendingApproval({
+      kind: "file",
+      groupKey: group.groupKey,
+      groupDisplayName: group.displayName,
+      productIds: selectedProducts.map((p) => p.id),
+      products: selectedProducts,
+      file,
+      objectUrl,
+      previewSrc: objectUrl,
+      source: `Local file (${file.name})`,
+      title: group.displayName,
+    });
+  }
+
+  async function handleConfirmApproval() {
+    if (!pendingApproval || confirmingSave) return;
+    setConfirmingSave(true);
+    try {
+      const ok =
+        pendingApproval.kind === "file"
+          ? await handleUploadFile(
+              pendingApproval.groupKey,
+              pendingApproval.productIds,
+              pendingApproval.file
+            )
+          : await handleApproveUrl(
+              pendingApproval.groupKey,
+              pendingApproval.productIds,
+              pendingApproval.imageUrl,
+              pendingApproval.fallbackUrl
+            );
+
+      if (ok) {
+        if (pendingApproval.kind === "file" && pendingApproval.objectUrl) {
+          URL.revokeObjectURL(pendingApproval.objectUrl);
+        }
+        setPendingApproval(null);
+        setModalPreviewError(false);
+      }
+    } finally {
+      setConfirmingSave(false);
+    }
+  }
+
   async function handleApproveUrl(groupKey, productIds, imageUrl, fallbackUrl = "") {
     setBusyKey(groupKey);
     try {
@@ -471,11 +609,14 @@ export default function ImageApprovalPage() {
           `Saved WebP (${json.optimizedSize}) & applied to ${json.updatedCount} product(s).`
         );
         await loadCandidates();
+        return true;
       } else {
         showToast(json.error || "Could not process selected image.", "error");
+        return false;
       }
     } catch {
       showToast("Error saving approved image.", "error");
+      return false;
     } finally {
       setBusyKey(null);
     }
@@ -500,11 +641,14 @@ export default function ImageApprovalPage() {
           `Uploaded WebP (${json.optimizedSize}) & applied to ${json.updatedCount} product(s).`
         );
         await loadCandidates();
+        return true;
       } else {
         showToast(json.error || "Failed to upload image.", "error");
+        return false;
       }
     } catch {
       showToast("Error uploading image.", "error");
+      return false;
     } finally {
       setBusyKey(null);
     }
@@ -580,7 +724,9 @@ export default function ImageApprovalPage() {
 
   const summary = useMemo(() => {
     const groups = data.groups || [];
-    const readyCount = groups.filter((g) => g.missingCount > 0 && g.candidates.length > 0).length;
+    const readyCount = groups.filter(
+      (g) => g.missingCount > 0 && g.status !== "skipped" && g.candidates.length > 0
+    ).length;
     const coveredGroups = groups.filter((g) => g.missingCount === 0).length;
     return { readyCount, coveredGroups };
   }, [data.groups]);
@@ -591,7 +737,10 @@ export default function ImageApprovalPage() {
       if (statusFilter === "needs_image" && (g.missingCount === 0 || g.status === "skipped")) {
         return false;
       }
-      if (statusFilter === "ready" && (g.missingCount === 0 || g.candidates.length === 0)) {
+      if (
+        statusFilter === "ready" &&
+        (g.missingCount === 0 || g.status === "skipped" || g.candidates.length === 0)
+      ) {
         return false;
       }
       if (statusFilter === "covered" && g.missingCount > 0) {
@@ -801,8 +950,8 @@ export default function ImageApprovalPage() {
                 group={group}
                 busyKey={busyKey}
                 serperConfigured={data.serperConfigured}
-                onApproveUrl={handleApproveUrl}
-                onUploadFile={handleUploadFile}
+                onRequestApproveUrl={openConfirmUrl}
+                onRequestUploadFile={openConfirmFile}
                 onResearch={handleResearch}
                 onSkipToggle={handleSkipToggle}
                 onNotify={showToast}
@@ -836,6 +985,109 @@ export default function ImageApprovalPage() {
           </div>
         )}
       </main>
+
+      {/* ── CONFIRM IMAGE APPROVAL MODAL ── */}
+      {pendingApproval && (
+        <div
+          className={adminStyles.modalOverlay}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-image-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeConfirmModal();
+          }}
+        >
+          <div className={adminStyles.modalCard}>
+            <div className={adminStyles.modalHeader}>
+              <h2 id="confirm-image-modal-title" className={adminStyles.modalTitle}>
+                Confirm Product Image
+              </h2>
+              <button
+                type="button"
+                onClick={closeConfirmModal}
+                className={adminStyles.modalCloseBtn}
+                disabled={confirmingSave}
+                aria-label="Close confirmation dialog"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className={styles.confirmPreviewBox}>
+              {modalPreviewError ? (
+                <span style={{ fontSize: "0.85rem", color: "#64748b", textAlign: "center" }}>
+                  Preview failed to load in browser, but server can still try downloading on confirm.
+                </span>
+              ) : (
+                <img
+                  src={pendingApproval.previewSrc}
+                  alt={pendingApproval.title || pendingApproval.groupDisplayName}
+                  className={styles.confirmPreviewImg}
+                  onError={() => setModalPreviewError(true)}
+                />
+              )}
+            </div>
+
+            <div className={styles.confirmMetaBox}>
+              <div>
+                <strong>Target Group:</strong> {pendingApproval.groupDisplayName}
+              </div>
+              {(pendingApproval.source || (pendingApproval.width && pendingApproval.height)) && (
+                <div>
+                  <strong>Source:</strong> {pendingApproval.source || "Web"}{" "}
+                  {pendingApproval.width && pendingApproval.height
+                    ? `(${pendingApproval.width}×${pendingApproval.height})`
+                    : ""}
+                </div>
+              )}
+              <div>
+                <strong>
+                  Applying to {pendingApproval.products.length} product
+                  {pendingApproval.products.length === 1 ? "" : "s"}:
+                </strong>
+              </div>
+              <ul className={styles.confirmProductList}>
+                {pendingApproval.products.map((prod) => (
+                  <li key={prod.id}>{prod.name}</li>
+                ))}
+              </ul>
+            </div>
+
+            {pendingApproval.products.some((p) => p.image && p.image.trim()) && (
+              <div className={styles.confirmWarning}>
+                One or more selected products already have an image — confirming will replace it with this new WebP image.
+              </div>
+            )}
+
+            <div className={adminStyles.modalActions} style={{ marginTop: "20px" }}>
+              <button
+                type="button"
+                onClick={closeConfirmModal}
+                className={adminStyles.cancelBtn}
+                disabled={confirmingSave}
+                id="btn-cancel-image-approval"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmApproval}
+                className={adminStyles.saveBtn}
+                disabled={confirmingSave}
+                id="btn-confirm-image-approval"
+              >
+                {confirmingSave
+                  ? "Optimizing & Saving…"
+                  : `Confirm & Save Image${
+                      pendingApproval.products.length > 1
+                        ? ` (${pendingApproval.products.length})`
+                        : ""
+                    }`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <AdminToastList toasts={toasts} />
       <ScrollToTop />
