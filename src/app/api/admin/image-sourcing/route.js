@@ -44,18 +44,41 @@ export async function POST(request) {
         return NextResponse.json({ error: "Product group not found." }, { status: 404 });
       }
 
+      const existing = manifest.groups[groupKey] || {};
       const effectiveQuery =
         (query && String(query).trim()) ||
-        manifest.groups[groupKey]?.query ||
+        existing.query ||
         target.searchQuery;
 
-      const candidates = await fetchSerperImageCandidates(effectiveQuery, 6);
+      const isSameQuery =
+        existing.query &&
+        existing.query.trim().toLowerCase() === effectiveQuery.toLowerCase();
+
+      let nextPage = isSameQuery ? (Number(existing.searchPage) || 1) + 1 : 1;
+      if (nextPage > 5) nextPage = 1;
+
+      const excludeUrls = isSameQuery
+        ? (existing.candidates || []).map((c) => c.imageUrl).filter(Boolean)
+        : [];
+
+      let candidates = await fetchSerperImageCandidates(effectiveQuery, 6, {
+        page: nextPage,
+        excludeUrls,
+      });
+
+      // If page yielded nothing (end of results), wrap back to page 1 without exclusions
+      if (candidates.length === 0 && nextPage > 1) {
+        nextPage = 1;
+        candidates = await fetchSerperImageCandidates(effectiveQuery, 6, { page: 1 });
+      }
+
       manifest.groups[groupKey] = {
-        ...(manifest.groups[groupKey] || {}),
+        ...existing,
         query: effectiveQuery,
+        searchPage: nextPage,
         candidates,
         fetchedAt: new Date().toISOString(),
-        status: manifest.groups[groupKey]?.status === "skipped" ? "ready" : manifest.groups[groupKey]?.status || "ready",
+        status: existing.status === "skipped" ? "ready" : existing.status || "ready",
       };
 
       await saveImageCandidatesManifest(manifest);
@@ -66,6 +89,7 @@ export async function POST(request) {
         remainingPending: 0,
         groupKey,
         query: effectiveQuery,
+        searchPage: nextPage,
         candidates,
       });
     }
