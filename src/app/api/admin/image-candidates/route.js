@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { verifyAdminSession } from "@/lib/auth";
 import { getProducts } from "@/lib/storage";
-import { groupProductsForImages } from "@/lib/product-grouping";
+import { groupProductsForImages, buildSearchQuery, normalizeText } from "@/lib/product-grouping";
 import {
   getImageCandidatesManifest,
   saveImageCandidatesManifest,
@@ -33,10 +33,19 @@ export async function GET(request) {
 
     const groups = rawGroups.map((group) => {
       const saved = savedGroups[group.groupKey] || {};
-      const missingCount = group.products.filter((p) => !p.image || !p.image.trim()).length;
+      const missingProducts = group.products.filter((p) => !p.image || !p.image.trim());
+      const missingCount = missingProducts.length;
       const withImageCount = group.products.length - missingCount;
       const activeImage = group.products.find((p) => p.image && p.image.trim())?.image || "";
       const hasCandidates = Array.isArray(saved.candidates) && saved.candidates.length > 0;
+      const isPartialLeftover = withImageCount > 0 && missingCount > 0;
+
+      // Focus title & default search query on the remaining missing variant when partially covered
+      const focusProduct = isPartialLeftover ? missingProducts[0] : group.products[0];
+      const focusDisplayName = focusProduct ? normalizeText(focusProduct.name) : group.displayName;
+      const focusDefaultQuery = focusProduct
+        ? buildSearchQuery(focusProduct.name, focusProduct.category)
+        : group.searchQuery;
 
       // Auto-heal stale approvedUrl/status if all images in this group were removed from catalog
       if (withImageCount === 0 && (saved.approvedUrl || saved.status === "approved")) {
@@ -51,10 +60,10 @@ export async function GET(request) {
 
       return {
         groupKey: group.groupKey,
-        displayName: group.displayName,
+        displayName: focusDisplayName,
         category: group.category,
-        searchQuery: saved.query || group.searchQuery,
-        defaultSearchQuery: group.searchQuery,
+        searchQuery: saved.query || focusDefaultQuery,
+        defaultSearchQuery: focusDefaultQuery,
         products: group.products,
         totalCount: group.products.length,
         missingCount,

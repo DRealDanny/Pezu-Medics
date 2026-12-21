@@ -146,22 +146,44 @@ function GroupApprovalCard({
 
       {/* Active Image Banner if already assigned */}
       {activePreviewUrl && (
-        <div className={styles.activeImageBanner}>
-          <img src={activePreviewUrl} alt={group.displayName} className={styles.activeImageThumb} />
+        <div
+          className={styles.activeImageBanner}
+          style={
+            group.missingCount > 0
+              ? { background: "#fffbeb", borderColor: "#fde68a" }
+              : undefined
+          }
+        >
+          <img
+            src={activePreviewUrl}
+            alt={group.displayName}
+            className={styles.activeImageThumb}
+            style={group.missingCount > 0 ? { borderColor: "#fde68a" } : undefined}
+          />
           <div style={{ minWidth: 0, flex: 1 }}>
-            <div style={{ fontSize: "0.75rem", fontWeight: 700, color: "#047857" }}>
-              Active Catalog Image ({group.withImageCount}/{group.totalCount} products covered)
+            <div
+              style={{
+                fontSize: "0.75rem",
+                fontWeight: 700,
+                color: group.missingCount > 0 ? "#92400e" : "#047857",
+              }}
+            >
+              {group.missingCount > 0
+                ? `${group.withImageCount}/${group.totalCount} variant(s) covered — ${group.missingCount} remaining`
+                : `Active Catalog Image (${group.withImageCount}/${group.totalCount} products covered)`}
             </div>
             <div
               style={{
                 fontSize: "0.7rem",
-                color: "#065f46",
+                color: group.missingCount > 0 ? "#b45309" : "#065f46",
                 overflow: "hidden",
                 textOverflow: "ellipsis",
                 whiteSpace: "nowrap",
               }}
             >
-              {activePreviewUrl}
+              {group.missingCount > 0
+                ? "Approving below will only update the unchecked/missing variant(s)."
+                : activePreviewUrl}
             </div>
           </div>
         </div>

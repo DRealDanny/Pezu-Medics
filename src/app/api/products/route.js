@@ -17,25 +17,23 @@ function isImageUsedByOtherProduct(products, excludeId, imageUrl) {
 async function resetGroupApprovalIfUncovered(products, product) {
   try {
     const groupKey = getVariantGroupKey(product.name);
-    const groupHasAnyImage = products.some(
-      (p) => getVariantGroupKey(p.name) === groupKey && p.image && p.image.trim()
-    );
-    if (groupHasAnyImage) return;
+    const groupProducts = products.filter((p) => getVariantGroupKey(p.name) === groupKey);
+    const missingProducts = groupProducts.filter((p) => !p.image || !p.image.trim());
+    if (missingProducts.length === 0) return;
 
     const manifest = await getImageCandidatesManifest();
-    const existing = manifest.groups?.[groupKey];
-    if (!existing) return;
+    const existing = manifest.groups?.[groupKey] || {};
+    const targetForQuery = missingProducts[0] || product;
+    const hasCandidates = Array.isArray(existing.candidates) && existing.candidates.length > 0;
+    const allUncovered = missingProducts.length === groupProducts.length;
 
-    if (existing.approvedUrl || existing.status === "approved") {
-      manifest.groups[groupKey] = {
-        ...existing,
-        query: existing.query || buildSearchQuery(product.name, product.category),
-        approvedUrl: null,
-        approvedAt: null,
-        status: Array.isArray(existing.candidates) && existing.candidates.length > 0 ? "ready" : "pending",
-      };
-      await saveImageCandidatesManifest(manifest);
-    }
+    manifest.groups[groupKey] = {
+      ...existing,
+      query: buildSearchQuery(targetForQuery.name, targetForQuery.category),
+      ...(allUncovered ? { approvedUrl: null, approvedAt: null } : {}),
+      status: hasCandidates ? "ready" : "pending",
+    };
+    await saveImageCandidatesManifest(manifest);
   } catch (err) {
     console.warn("Failed to reset candidate approval state:", err.message);
   }

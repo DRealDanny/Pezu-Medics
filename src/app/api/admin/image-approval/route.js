@@ -9,7 +9,9 @@ import {
 import {
   getImageCandidatesManifest,
   saveImageCandidatesManifest,
+  fetchSerperImageCandidates,
 } from "@/lib/image-candidates-storage";
+import { getVariantGroupKey, buildSearchQuery } from "@/lib/product-grouping";
 
 /**
  * POST /api/admin/image-approval
@@ -103,12 +105,41 @@ export async function POST(request) {
 
     if (groupKey) {
       const manifest = await getImageCandidatesManifest();
-      manifest.groups[groupKey] = {
-        ...(manifest.groups[groupKey] || {}),
-        status: "approved",
-        approvedUrl: publicUrl,
-        approvedAt: new Date().toISOString(),
-      };
+      const existingGroup = manifest.groups[groupKey] || {};
+      const remainingMissing = updatedProducts.filter(
+        (p) => getVariantGroupKey(p.name) === groupKey && (!p.image || !p.image.trim())
+      );
+
+      if (remainingMissing.length > 0) {
+        const nextTarget = remainingMissing[0];
+        const nextQuery = buildSearchQuery(nextTarget.name, nextTarget.category);
+        let nextCandidates = existingGroup.candidates || [];
+
+        if ((process.env.SERPER_API_KEY || "").trim()) {
+          try {
+            nextCandidates = await fetchSerperImageCandidates(nextQuery, 6);
+          } catch (fetchErr) {
+            console.warn("Could not auto-fetch leftover variant candidates:", fetchErr.message);
+          }
+        }
+
+        manifest.groups[groupKey] = {
+          ...existingGroup,
+          query: nextQuery,
+          candidates: nextCandidates,
+          fetchedAt: new Date().toISOString(),
+          status: nextCandidates.length > 0 ? "ready" : "pending",
+          approvedUrl: null,
+          approvedAt: null,
+        };
+      } else {
+        manifest.groups[groupKey] = {
+          ...existingGroup,
+          status: "approved",
+          approvedUrl: publicUrl,
+          approvedAt: new Date().toISOString(),
+        };
+      }
       await saveImageCandidatesManifest(manifest);
     }
 
