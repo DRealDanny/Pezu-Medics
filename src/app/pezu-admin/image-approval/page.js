@@ -1,0 +1,844 @@
+"use client";
+
+import { useState, useEffect, useMemo, useRef } from "react";
+import ScrollToTop from "@/components/ScrollToTop/ScrollToTop";
+import { PRODUCT_CATEGORIES, getCategoryBadge } from "@/lib/categories";
+import {
+  AdminLoginView,
+  AdminHeader,
+  AdminToastList,
+} from "@/components/AdminChrome/AdminChrome";
+import adminStyles from "@/app/pezu-admin/admin.module.css";
+import styles from "./approval.module.css";
+
+const PAGE_SIZE = 24;
+
+function GroupApprovalCard({
+  group,
+  busyKey,
+  serperConfigured,
+  onApproveUrl,
+  onUploadFile,
+  onResearch,
+  onSkipToggle,
+  onNotify,
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [selectedIds, setSelectedIds] = useState(() => {
+    const missing = group.products.filter((p) => !p.image || !p.image.trim()).map((p) => p.id);
+    return missing.length > 0 ? missing : group.products.map((p) => p.id);
+  });
+  const [queryText, setQueryText] = useState(group.searchQuery || "");
+  const [customUrl, setCustomUrl] = useState("");
+  const [dragOver, setDragOver] = useState(false);
+  const [brokenThumbs, setBrokenThumbs] = useState({});
+  const fileRef = useRef(null);
+
+  useEffect(() => {
+    setQueryText(group.searchQuery || "");
+  }, [group.searchQuery]);
+
+  useEffect(() => {
+    const missing = group.products.filter((p) => !p.image || !p.image.trim()).map((p) => p.id);
+    setSelectedIds(missing.length > 0 ? missing : group.products.map((p) => p.id));
+  }, [group.products]);
+
+  const badge = getCategoryBadge(group.category);
+  const isBusy = busyKey === group.groupKey;
+  const activePreviewUrl =
+    group.approvedUrl || group.products.find((p) => p.image && p.image.trim())?.image || "";
+
+  const toggleProductId = (id) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handlePaste = (e) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.type && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          onUploadFile(group.groupKey, selectedIds, file);
+          return;
+        }
+      }
+    }
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    setDragOver(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (file && file.type.startsWith("image/")) {
+      onUploadFile(group.groupKey, selectedIds, file);
+    } else {
+      onNotify("Drop an image file (PNG, JPG, WEBP).", "error");
+    }
+  };
+
+  return (
+    <article
+      className={`${styles.groupCard} ${dragOver ? styles.groupCardDragOver : ""} ${
+        group.missingCount === 0 ? styles.groupCardApproved : ""
+      }`}
+      onPaste={handlePaste}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragOver(true);
+      }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={handleDrop}
+      tabIndex={0}
+      id={`approval-card-${group.groupKey}`}
+    >
+      {/* Card Header */}
+      <div className={styles.cardHeader}>
+        <div className={styles.cardTitleGroup}>
+          <div className={styles.cardBadges}>
+            <span
+              className={adminStyles.categoryTag}
+              style={{
+                color: badge.color,
+                backgroundColor: badge.bg,
+                border: `1px solid ${badge.border}`,
+              }}
+              title={badge.full}
+            >
+              {badge.short}
+            </span>
+            {group.totalCount > 1 && (
+              <span className={styles.variantBadge}>
+                {group.totalCount} variants ({group.missingCount} missing)
+              </span>
+            )}
+            {group.missingCount === 0 && (
+              <span className={styles.approvedBadge}>All Covered</span>
+            )}
+            {group.status === "skipped" && group.missingCount > 0 && (
+              <span className={styles.skippedBadge}>Skipped</span>
+            )}
+          </div>
+          <h3 className={styles.cardTitle}>{group.displayName}</h3>
+        </div>
+
+        <div className={styles.cardHeaderActions}>
+          <button
+            type="button"
+            className={styles.tinyBtn}
+            disabled={isBusy}
+            onClick={() =>
+              onSkipToggle(group.groupKey, group.status === "skipped" ? "ready" : "skipped")
+            }
+          >
+            {group.status === "skipped" ? "Restore" : "Skip"}
+          </button>
+        </div>
+      </div>
+
+      {/* Active Image Banner if already assigned */}
+      {activePreviewUrl && (
+        <div className={styles.activeImageBanner}>
+          <img src={activePreviewUrl} alt={group.displayName} className={styles.activeImageThumb} />
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ fontSize: "0.75rem", fontWeight: 700, color: "#047857" }}>
+              Active Catalog Image ({group.withImageCount}/{group.totalCount} products covered)
+            </div>
+            <div
+              style={{
+                fontSize: "0.7rem",
+                color: "#065f46",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {activePreviewUrl}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Multi-variant selector */}
+      {group.totalCount > 1 && (
+        <div className={styles.variantsBox}>
+          <button
+            type="button"
+            className={styles.variantsToggle}
+            onClick={() => setExpanded((prev) => !prev)}
+          >
+            <span>
+              Applying to {selectedIds.length} of {group.totalCount} variant(s)
+            </span>
+            <span>{expanded ? "Hide ▲" : "Choose Variants ▼"}</span>
+          </button>
+
+          {expanded && (
+            <div className={styles.variantsList}>
+              {group.products.map((prod) => (
+                <div key={prod.id} className={styles.variantRow}>
+                  <label className={styles.variantCheckLabel}>
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.includes(prod.id)}
+                      onChange={() => toggleProductId(prod.id)}
+                    />
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {prod.name}
+                    </span>
+                  </label>
+                  {prod.image ? (
+                    <img src={prod.image} alt={prod.name} className={styles.variantThumbMini} />
+                  ) : (
+                    <span style={{ fontSize: "0.68rem", color: "#b45309", flexShrink: 0 }}>
+                      No image
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Search Query + Re-search */}
+      <form
+        className={styles.queryBar}
+        onSubmit={(e) => {
+          e.preventDefault();
+          onResearch(group.groupKey, queryText);
+        }}
+      >
+        <input
+          type="text"
+          className={styles.queryInput}
+          value={queryText}
+          onChange={(e) => setQueryText(e.target.value)}
+          placeholder="Search query for this product…"
+          aria-label={`Search query for ${group.displayName}`}
+        />
+        <button
+          type="submit"
+          className={styles.tinyBtn}
+          disabled={isBusy || !serperConfigured}
+          title={
+            serperConfigured
+              ? "Fetch fresh candidates with this query"
+              : "Configure SERPER_API_KEY to re-search from CMS"
+          }
+        >
+          {isBusy ? "Working…" : "Re-search"}
+        </button>
+      </form>
+
+      {/* Candidate Thumbnails */}
+      {group.candidates.length > 0 ? (
+        <div className={styles.candidatesGrid}>
+          {group.candidates.map((cand, idx) => {
+            const previewSrc =
+              cand.thumbnailUrl || `/api/admin/image-proxy?url=${encodeURIComponent(cand.imageUrl)}`;
+            const isBroken = brokenThumbs[cand.imageUrl];
+            return (
+              <button
+                key={`${cand.imageUrl}-${idx}`}
+                type="button"
+                className={styles.candidateCard}
+                disabled={isBusy || selectedIds.length === 0}
+                onClick={() =>
+                  onApproveUrl(group.groupKey, selectedIds, cand.imageUrl, cand.thumbnailUrl || "")
+                }
+                title={`Click to approve & apply to ${selectedIds.length} product(s)\nSource: ${cand.source || cand.imageUrl}`}
+              >
+                <span className={styles.candidatePickTag}>
+                  {isBusy ? "Saving…" : "Approve"}
+                </span>
+                {isBroken ? (
+                  <div
+                    style={{
+                      width: "100%",
+                      height: "100%",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      fontSize: "0.7rem",
+                      color: "#94a3b8",
+                      padding: "8px",
+                      textAlign: "center",
+                    }}
+                  >
+                    Preview unavailable (click to try)
+                  </div>
+                ) : (
+                  <img
+                    src={previewSrc}
+                    alt={cand.title || group.displayName}
+                    className={styles.candidateImg}
+                    loading="lazy"
+                    onError={() =>
+                      setBrokenThumbs((prev) => ({ ...prev, [cand.imageUrl]: true }))
+                    }
+                  />
+                )}
+                <div className={styles.candidateOverlay}>
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {cand.source || "Web"}
+                  </span>
+                  {cand.width && cand.height ? (
+                    <span style={{ flexShrink: 0 }}>
+                      {cand.width}×{cand.height}
+                    </span>
+                  ) : null}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className={styles.emptyCandidates}>
+          No candidates fetched yet. Drop/paste an image here, paste a URL below, or click{" "}
+          <strong>Fetch Next Batch</strong> above.
+        </div>
+      )}
+
+      {/* Manual URL / Upload / Paste Drop Bar */}
+      <div className={styles.manualBar}>
+        <input
+          type="url"
+          className={styles.queryInput}
+          placeholder="Paste image URL or Ctrl+V an image onto card…"
+          value={customUrl}
+          onChange={(e) => setCustomUrl(e.target.value)}
+        />
+        <button
+          type="button"
+          className={styles.tinyBtn}
+          disabled={isBusy || !customUrl.trim() || selectedIds.length === 0}
+          onClick={() => {
+            onApproveUrl(group.groupKey, selectedIds, customUrl.trim());
+            setCustomUrl("");
+          }}
+        >
+          Apply URL
+        </button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/*"
+          style={{ display: "none" }}
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) onUploadFile(group.groupKey, selectedIds, f);
+            if (fileRef.current) fileRef.current.value = "";
+          }}
+        />
+        <button
+          type="button"
+          className={styles.tinyBtn}
+          disabled={isBusy || selectedIds.length === 0}
+          onClick={() => fileRef.current?.click()}
+        >
+          Upload
+        </button>
+      </div>
+    </article>
+  );
+}
+
+export default function ImageApprovalPage() {
+  const [authState, setAuthState] = useState({ checking: true, loggedIn: false, user: null });
+  const [loginForm, setLoginForm] = useState({ identifier: "", password: "" });
+  const [loginLoading, setLoginLoading] = useState(false);
+  const [loginError, setLoginError] = useState("");
+
+  const [data, setData] = useState({
+    totalProducts: 0,
+    missingProducts: 0,
+    totalGroups: 0,
+    serperConfigured: false,
+    groups: [],
+  });
+  const [loading, setLoading] = useState(false);
+  const [busyKey, setBusyKey] = useState(null);
+  const [fetchingBatch, setFetchingBatch] = useState(false);
+
+  const [searchTerm, setSearchTerm] = useState("");
+  const [statusFilter, setStatusFilter] = useState("needs_image");
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [currentPage, setCurrentPage] = useState(1);
+  const [toasts, setToasts] = useState([]);
+
+  const showToast = (message, type = "success") => {
+    const id = Date.now() + Math.random();
+    setToasts((prev) => [...prev, { id, message, type }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3800);
+  };
+
+  async function loadCandidates() {
+    setLoading(true);
+    try {
+      const res = await fetch("/api/admin/image-candidates", {
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+      if (res.status === 401) {
+        setAuthState({ checking: false, loggedIn: false, user: null });
+        return;
+      }
+      const json = await res.json();
+      if (res.ok) {
+        setData(json);
+      } else {
+        showToast(json.error || "Failed to load image approval data", "error");
+      }
+    } catch {
+      showToast("Network error loading image approval data", "error");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    async function checkAuth() {
+      try {
+        const res = await fetch("/api/auth/status", {
+          cache: "no-store",
+          credentials: "same-origin",
+        });
+        if (res.ok) {
+          const auth = await res.json();
+          setAuthState({ checking: false, loggedIn: true, user: auth.user });
+          loadCandidates();
+        } else {
+          setAuthState({ checking: false, loggedIn: false, user: null });
+        }
+      } catch {
+        setAuthState({ checking: false, loggedIn: false, user: null });
+      }
+    }
+    checkAuth();
+  }, []);
+
+  async function handleLogin(e) {
+    e.preventDefault();
+    setLoginLoading(true);
+    setLoginError("");
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(loginForm),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setAuthState({ checking: false, loggedIn: true, user: json.user });
+        showToast("Signed in to Pezu Medics CMS.");
+        loadCandidates();
+      } else {
+        setLoginError(json.error || "Authentication failed.");
+      }
+    } catch {
+      setLoginError("Network error. Please try again.");
+    } finally {
+      setLoginLoading(false);
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+    } catch {}
+    setAuthState({ checking: false, loggedIn: false, user: null });
+  }
+
+  async function handleApproveUrl(groupKey, productIds, imageUrl, fallbackUrl = "") {
+    setBusyKey(groupKey);
+    try {
+      const res = await fetch("/api/admin/image-approval", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ groupKey, productIds, imageUrl, fallbackUrl }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
+        showToast(
+          `Saved WebP (${json.optimizedSize}) & applied to ${json.updatedCount} product(s).`
+        );
+        await loadCandidates();
+      } else {
+        showToast(json.error || "Could not process selected image.", "error");
+      }
+    } catch {
+      showToast("Error saving approved image.", "error");
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleUploadFile(groupKey, productIds, file) {
+    setBusyKey(groupKey);
+    try {
+      const formData = new FormData();
+      formData.append("groupKey", groupKey);
+      formData.append("productIds", JSON.stringify(productIds));
+      formData.append("file", file);
+
+      const res = await fetch("/api/admin/image-approval", {
+        method: "POST",
+        credentials: "same-origin",
+        body: formData,
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
+        showToast(
+          `Uploaded WebP (${json.optimizedSize}) & applied to ${json.updatedCount} product(s).`
+        );
+        await loadCandidates();
+      } else {
+        showToast(json.error || "Failed to upload image.", "error");
+      }
+    } catch {
+      showToast("Error uploading image.", "error");
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleResearch(groupKey, query) {
+    setBusyKey(groupKey);
+    try {
+      const res = await fetch("/api/admin/image-sourcing", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ groupKey, query }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
+        showToast(`Fetched ${json.candidates?.length || 0} candidates for "${json.query}".`);
+        await loadCandidates();
+      } else {
+        showToast(json.error || "Failed to fetch candidates.", "error");
+      }
+    } catch {
+      showToast("Network error fetching candidates.", "error");
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleFetchBatch(batchSize = 15) {
+    setFetchingBatch(true);
+    try {
+      const res = await fetch("/api/admin/image-sourcing", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ batchSize }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success) {
+        showToast(
+          `Fetched candidates for ${json.fetchedCount} group(s). ${json.remainingPending} remaining.`
+        );
+        await loadCandidates();
+      } else {
+        showToast(json.error || "Batch fetch failed.", "error");
+      }
+    } catch {
+      showToast("Network error during batch fetch.", "error");
+    } finally {
+      setFetchingBatch(false);
+    }
+  }
+
+  async function handleSkipToggle(groupKey, status) {
+    setBusyKey(groupKey);
+    try {
+      const res = await fetch("/api/admin/image-candidates", {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ groupKey, status }),
+      });
+      if (res.ok) {
+        showToast(status === "skipped" ? "Group skipped for later." : "Group restored.");
+        await loadCandidates();
+      }
+    } catch {
+      showToast("Could not update group status.", "error");
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  const summary = useMemo(() => {
+    const groups = data.groups || [];
+    const readyCount = groups.filter((g) => g.missingCount > 0 && g.candidates.length > 0).length;
+    const coveredGroups = groups.filter((g) => g.missingCount === 0).length;
+    return { readyCount, coveredGroups };
+  }, [data.groups]);
+
+  const filteredGroups = useMemo(() => {
+    const groups = data.groups || [];
+    return groups.filter((g) => {
+      if (statusFilter === "needs_image" && (g.missingCount === 0 || g.status === "skipped")) {
+        return false;
+      }
+      if (statusFilter === "ready" && (g.missingCount === 0 || g.candidates.length === 0)) {
+        return false;
+      }
+      if (statusFilter === "covered" && g.missingCount > 0) {
+        return false;
+      }
+      if (statusFilter === "skipped" && g.status !== "skipped") {
+        return false;
+      }
+
+      if (categoryFilter !== "all") {
+        const badge = getCategoryBadge(g.category);
+        if (badge.full !== categoryFilter && badge.id !== categoryFilter) {
+          return false;
+        }
+      }
+
+      if (searchTerm.trim()) {
+        const term = searchTerm.toLowerCase().trim();
+        const matchGroup =
+          g.displayName.toLowerCase().includes(term) ||
+          g.searchQuery.toLowerCase().includes(term) ||
+          g.products.some((p) => p.name.toLowerCase().includes(term));
+        if (!matchGroup) return false;
+      }
+
+      return true;
+    });
+  }, [data.groups, statusFilter, categoryFilter, searchTerm]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [statusFilter, categoryFilter, searchTerm]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredGroups.length / PAGE_SIZE));
+  const pagedGroups = useMemo(() => {
+    const start = (currentPage - 1) * PAGE_SIZE;
+    return filteredGroups.slice(start, start + PAGE_SIZE);
+  }, [filteredGroups, currentPage]);
+
+  if (authState.checking) {
+    return (
+      <div className={adminStyles.loginContainer}>
+        <p style={{ color: "var(--color-text-secondary)" }}>Verifying CMS credentials…</p>
+      </div>
+    );
+  }
+
+  if (!authState.loggedIn) {
+    return (
+      <AdminLoginView
+        loginForm={loginForm}
+        setLoginForm={setLoginForm}
+        loginError={loginError}
+        loginLoading={loginLoading}
+        onSubmit={handleLogin}
+      />
+    );
+  }
+
+  return (
+    <div className={adminStyles.adminWrapper}>
+      <AdminHeader
+        activeTab="image-approval"
+        missingImagesCount={data.missingProducts}
+        user={authState.user}
+        onLogout={handleLogout}
+      />
+
+      <main className={`container ${adminStyles.dashboardMain}`}>
+        {/* KPI Row */}
+        <section className={styles.statsRow} aria-label="Image Approval Statistics">
+          <div className={styles.kpiCard}>
+            <span className={styles.kpiLabel}>Missing Images</span>
+            <span className={styles.kpiValue}>{data.missingProducts}</span>
+            <span className={styles.kpiSub}>of {data.totalProducts} total products</span>
+          </div>
+          <div className={styles.kpiCard}>
+            <span className={styles.kpiLabel}>Variant Groups</span>
+            <span className={styles.kpiValue}>{data.totalGroups}</span>
+            <span className={styles.kpiSub}>grouped by size &amp; pack variants</span>
+          </div>
+          <div className={styles.kpiCard}>
+            <span className={styles.kpiLabel}>Candidates Ready</span>
+            <span className={styles.kpiValue}>{summary.readyCount}</span>
+            <span className={styles.kpiSub}>groups awaiting 1-click approval</span>
+          </div>
+          <div className={styles.kpiCard}>
+            <span className={styles.kpiLabel}>Covered Groups</span>
+            <span className={styles.kpiValue}>{summary.coveredGroups}</span>
+            <span className={styles.kpiSub}>optimized WebP assigned</span>
+          </div>
+        </section>
+
+        {/* Serper Setup Notice when key isn't configured */}
+        {!data.serperConfigured && (
+          <div className={styles.setupBanner}>
+            <div>
+              <strong>Candidate Search Key Not Set:</strong> Add <code>SERPER_API_KEY</code> to your{" "}
+              <code>.env.local</code> / Vercel env vars (free 2,500 searches at serper.dev) and run{" "}
+              <code>npm run images:fetch</code> or click <strong>Fetch Next Batch</strong>. You can
+              still drag-and-drop, paste (<code>Ctrl+V</code>), or paste URLs on any card right now.
+            </div>
+          </div>
+        )}
+
+        {/* Search & Batch Controls */}
+        <section className={adminStyles.controlsBar}>
+          <div className={adminStyles.searchFilterGroup}>
+            <div className={adminStyles.searchInputWrap}>
+              <span className={adminStyles.searchIcon}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="11" cy="11" r="8" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+              </span>
+              <input
+                type="text"
+                className={adminStyles.searchInput}
+                placeholder="Search product or variant group…"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+              />
+            </div>
+
+            <div className={adminStyles.categoryFilterWrap}>
+              <select
+                className={adminStyles.categoryFilterSelect}
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                aria-label="Filter groups by category"
+              >
+                <option value="all">All Categories</option>
+                {PRODUCT_CATEGORIES.map((cat) => (
+                  <option key={cat.id} value={cat.full}>
+                    {cat.full}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className={styles.batchActions}>
+            <button
+              type="button"
+              className={styles.secondaryBtn}
+              onClick={loadCandidates}
+              disabled={loading}
+            >
+              {loading ? "Refreshing…" : "Refresh"}
+            </button>
+            <button
+              type="button"
+              className={styles.primaryBtn}
+              disabled={fetchingBatch || !data.serperConfigured}
+              onClick={() => handleFetchBatch(15)}
+              id="btn-fetch-batch"
+            >
+              {fetchingBatch ? "Fetching Batch…" : "Fetch Next Batch (15)"}
+            </button>
+          </div>
+        </section>
+
+        {/* Status Filter Pills */}
+        <div className={styles.filterRow}>
+          <div className={styles.statusPills}>
+            {[
+              { id: "needs_image", label: "Needs Image" },
+              { id: "ready", label: `Candidates Ready (${summary.readyCount})` },
+              { id: "covered", label: `Covered (${summary.coveredGroups})` },
+              { id: "skipped", label: "Skipped" },
+              { id: "all", label: `All Groups (${data.totalGroups})` },
+            ].map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                className={`${styles.statusPill} ${
+                  statusFilter === pill.id ? styles.statusPillActive : ""
+                }`}
+                onClick={() => setStatusFilter(pill.id)}
+              >
+                {pill.label}
+              </button>
+            ))}
+          </div>
+          <span style={{ fontSize: "0.8rem", color: "var(--color-text-secondary)" }}>
+            Showing {pagedGroups.length} of {filteredGroups.length} group(s)
+          </span>
+        </div>
+
+        {/* Approval Cards Grid */}
+        {loading && data.groups.length === 0 ? (
+          <div className={adminStyles.tableCard} style={{ padding: "48px", textAlign: "center" }}>
+            Loading grouped products &amp; image candidates…
+          </div>
+        ) : pagedGroups.length === 0 ? (
+          <div className={adminStyles.tableCard}>
+            <div className={adminStyles.emptyState}>
+              <h3>No matching product groups</h3>
+              <p>Try switching status filters or clearing your search query.</p>
+            </div>
+          </div>
+        ) : (
+          <div className={styles.cardsGrid}>
+            {pagedGroups.map((group) => (
+              <GroupApprovalCard
+                key={group.groupKey}
+                group={group}
+                busyKey={busyKey}
+                serperConfigured={data.serperConfigured}
+                onApproveUrl={handleApproveUrl}
+                onUploadFile={handleUploadFile}
+                onResearch={handleResearch}
+                onSkipToggle={handleSkipToggle}
+                onNotify={showToast}
+              />
+            ))}
+          </div>
+        )}
+
+        {/* Pagination */}
+        {totalPages > 1 && (
+          <div className={styles.paginationBar}>
+            <button
+              type="button"
+              className={styles.secondaryBtn}
+              disabled={currentPage <= 1}
+              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+            >
+              ← Previous
+            </button>
+            <span style={{ fontSize: "0.85rem", fontWeight: 600 }}>
+              Page {currentPage} of {totalPages}
+            </span>
+            <button
+              type="button"
+              className={styles.secondaryBtn}
+              disabled={currentPage >= totalPages}
+              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+            >
+              Next →
+            </button>
+          </div>
+        )}
+      </main>
+
+      <AdminToastList toasts={toasts} />
+      <ScrollToTop />
+    </div>
+  );
+}

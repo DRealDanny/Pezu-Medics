@@ -46,3 +46,7 @@ next-env.d.ts
 
 # playwright mcp
 .playwright-mcp/
+
+# local bulk image sourcing cache & approvals
+scripts/.image-*
+src/data/image-candidates.json
