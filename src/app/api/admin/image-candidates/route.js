@@ -29,11 +29,25 @@ export async function GET(request) {
 
     const rawGroups = groupProductsForImages(products);
     const savedGroups = manifest?.groups || {};
+    let healedStaleManifest = false;
 
     const groups = rawGroups.map((group) => {
       const saved = savedGroups[group.groupKey] || {};
       const missingCount = group.products.filter((p) => !p.image || !p.image.trim()).length;
       const withImageCount = group.products.length - missingCount;
+      const activeImage = group.products.find((p) => p.image && p.image.trim())?.image || "";
+      const hasCandidates = Array.isArray(saved.candidates) && saved.candidates.length > 0;
+
+      // Auto-heal stale approvedUrl/status if all images in this group were removed from catalog
+      if (withImageCount === 0 && (saved.approvedUrl || saved.status === "approved")) {
+        manifest.groups[group.groupKey] = {
+          ...saved,
+          approvedUrl: null,
+          approvedAt: null,
+          status: hasCandidates ? "ready" : "pending",
+        };
+        healedStaleManifest = true;
+      }
 
       return {
         groupKey: group.groupKey,
@@ -51,13 +65,19 @@ export async function GET(request) {
             ? "approved"
             : saved.status === "skipped"
             ? "skipped"
-            : Array.isArray(saved.candidates) && saved.candidates.length > 0
+            : hasCandidates
             ? "ready"
             : "pending",
         fetchedAt: saved.fetchedAt || null,
-        approvedUrl: saved.approvedUrl || null,
+        approvedUrl: activeImage || null,
       };
     });
+
+    if (healedStaleManifest) {
+      saveImageCandidatesManifest(manifest).catch((err) =>
+        console.warn("Could not persist healed image-candidates manifest:", err.message)
+      );
+    }
 
     return NextResponse.json(
       {

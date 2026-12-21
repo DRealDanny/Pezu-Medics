@@ -2,6 +2,44 @@ import { NextResponse } from "next/server";
 import { verifyAdminSession } from "@/lib/auth";
 import { getProducts, saveProducts, deleteStoredImage } from "@/lib/storage";
 import { DEFAULT_CATEGORY } from "@/lib/categories";
+import { getVariantGroupKey, buildSearchQuery } from "@/lib/product-grouping";
+import {
+  getImageCandidatesManifest,
+  saveImageCandidatesManifest,
+} from "@/lib/image-candidates-storage";
+
+function isImageUsedByOtherProduct(products, excludeId, imageUrl) {
+  return products.some(
+    (p) => String(p.id) !== String(excludeId) && p.image && p.image.trim() === imageUrl
+  );
+}
+
+async function resetGroupApprovalIfUncovered(products, product) {
+  try {
+    const groupKey = getVariantGroupKey(product.name);
+    const groupHasAnyImage = products.some(
+      (p) => getVariantGroupKey(p.name) === groupKey && p.image && p.image.trim()
+    );
+    if (groupHasAnyImage) return;
+
+    const manifest = await getImageCandidatesManifest();
+    const existing = manifest.groups?.[groupKey];
+    if (!existing) return;
+
+    if (existing.approvedUrl || existing.status === "approved") {
+      manifest.groups[groupKey] = {
+        ...existing,
+        query: existing.query || buildSearchQuery(product.name, product.category),
+        approvedUrl: null,
+        approvedAt: null,
+        status: Array.isArray(existing.candidates) && existing.candidates.length > 0 ? "ready" : "pending",
+      };
+      await saveImageCandidatesManifest(manifest);
+    }
+  } catch (err) {
+    console.warn("Failed to reset candidate approval state:", err.message);
+  }
+}
 
 /**
  * GET /api/products
@@ -110,8 +148,8 @@ export async function PUT(request) {
     const oldImage = products[index].image;
     const newImage = image !== undefined ? (image ? image.trim() : "") : oldImage || "";
 
-    // If image was replaced or cleared, remove previous image from storage
-    if (oldImage && oldImage !== newImage) {
+    // Only delete the old file if no other variant/product still references it
+    if (oldImage && oldImage !== newImage && !isImageUsedByOtherProduct(products, id, oldImage)) {
       await deleteStoredImage(oldImage);
     }
 
@@ -126,6 +164,10 @@ export async function PUT(request) {
 
     products[index] = updatedProduct;
     await saveProducts(products);
+
+    if (oldImage && !newImage) {
+      await resetGroupApprovalIfUncovered(products, updatedProduct);
+    }
 
     return NextResponse.json({ success: true, product: updatedProduct });
   } catch (error) {
@@ -167,13 +209,17 @@ export async function DELETE(request) {
       return NextResponse.json({ error: "Product not found." }, { status: 404 });
     }
 
-    // Completely remove uploaded image from storage
-    if (productToDelete.image) {
+    // Only delete uploaded image if no other variant/product still uses it
+    if (productToDelete.image && !isImageUsedByOtherProduct(products, id, productToDelete.image)) {
       await deleteStoredImage(productToDelete.image);
     }
 
     const filteredProducts = products.filter((p) => String(p.id) !== String(id));
     await saveProducts(filteredProducts);
+
+    if (productToDelete.image) {
+      await resetGroupApprovalIfUncovered(filteredProducts, productToDelete);
+    }
 
     return NextResponse.json({
       success: true,
