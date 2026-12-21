@@ -4,8 +4,8 @@ import { getProducts, saveProducts, deleteStoredImage } from "@/lib/storage";
 import { DEFAULT_CATEGORY } from "@/lib/categories";
 import { getVariantGroupKey, buildSearchQuery } from "@/lib/product-grouping";
 import {
-  getImageCandidatesManifest,
-  saveImageCandidatesManifest,
+  getImageApprovalState,
+  saveImageApprovalState,
 } from "@/lib/image-candidates-storage";
 
 function isImageUsedByOtherProduct(products, excludeId, imageUrl) {
@@ -21,19 +21,17 @@ async function resetGroupApprovalIfUncovered(products, product) {
     const missingProducts = groupProducts.filter((p) => !p.image || !p.image.trim());
     if (missingProducts.length === 0) return;
 
-    const manifest = await getImageCandidatesManifest();
-    const existing = manifest.groups?.[groupKey] || {};
     const targetForQuery = missingProducts[0] || product;
-    const hasCandidates = Array.isArray(existing.candidates) && existing.candidates.length > 0;
-    const allUncovered = missingProducts.length === groupProducts.length;
+    const nextQuery = buildSearchQuery(targetForQuery.name, targetForQuery.category);
+    const state = await getImageApprovalState();
+    const existing = state.groups?.[groupKey] || {};
 
-    manifest.groups[groupKey] = {
+    state.groups[groupKey] = {
       ...existing,
-      query: buildSearchQuery(targetForQuery.name, targetForQuery.category),
-      ...(allUncovered ? { approvedUrl: null, approvedAt: null } : {}),
-      status: hasCandidates ? "ready" : "pending",
+      skipped: false,
+      query: nextQuery,
     };
-    await saveImageCandidatesManifest(manifest);
+    await saveImageApprovalState(state);
   } catch (err) {
     console.warn("Failed to reset candidate approval state:", err.message);
   }
@@ -146,11 +144,6 @@ export async function PUT(request) {
     const oldImage = products[index].image;
     const newImage = image !== undefined ? (image ? image.trim() : "") : oldImage || "";
 
-    // Only delete the old file if no other variant/product still references it
-    if (oldImage && oldImage !== newImage && !isImageUsedByOtherProduct(products, id, oldImage)) {
-      await deleteStoredImage(oldImage);
-    }
-
     const updatedProduct = {
       ...products[index],
       name: name.trim(),
@@ -161,11 +154,15 @@ export async function PUT(request) {
     };
 
     products[index] = updatedProduct;
-    await saveProducts(products);
 
-    if (oldImage && !newImage) {
-      await resetGroupApprovalIfUncovered(products, updatedProduct);
+    const tasks = [saveProducts(products)];
+    if (oldImage && oldImage !== newImage && !isImageUsedByOtherProduct(products, id, oldImage)) {
+      tasks.push(deleteStoredImage(oldImage));
     }
+    if (oldImage && !newImage) {
+      tasks.push(resetGroupApprovalIfUncovered(products, updatedProduct));
+    }
+    await Promise.all(tasks);
 
     return NextResponse.json({ success: true, product: updatedProduct });
   } catch (error) {
@@ -207,17 +204,16 @@ export async function DELETE(request) {
       return NextResponse.json({ error: "Product not found." }, { status: 404 });
     }
 
-    // Only delete uploaded image if no other variant/product still uses it
-    if (productToDelete.image && !isImageUsedByOtherProduct(products, id, productToDelete.image)) {
-      await deleteStoredImage(productToDelete.image);
-    }
-
     const filteredProducts = products.filter((p) => String(p.id) !== String(id));
-    await saveProducts(filteredProducts);
+    const tasks = [saveProducts(filteredProducts)];
 
-    if (productToDelete.image) {
-      await resetGroupApprovalIfUncovered(filteredProducts, productToDelete);
+    if (productToDelete.image && !isImageUsedByOtherProduct(products, id, productToDelete.image)) {
+      tasks.push(deleteStoredImage(productToDelete.image));
     }
+    if (productToDelete.image) {
+      tasks.push(resetGroupApprovalIfUncovered(filteredProducts, productToDelete));
+    }
+    await Promise.all(tasks);
 
     return NextResponse.json({
       success: true,

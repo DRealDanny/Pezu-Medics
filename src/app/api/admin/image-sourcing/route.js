@@ -5,6 +5,8 @@ import { groupProductsForImages } from "@/lib/product-grouping";
 import {
   getImageCandidatesManifest,
   saveImageCandidatesManifest,
+  getImageApprovalState,
+  saveImageApprovalState,
   fetchSerperImageCandidates,
 } from "@/lib/image-candidates-storage";
 
@@ -31,34 +33,36 @@ export async function POST(request) {
     const body = await request.json().catch(() => ({}));
     const { groupKey, query, batchSize = 10, refresh = false } = body || {};
 
-    const [products, manifest] = await Promise.all([
+    const [products, manifest, approvalState] = await Promise.all([
       getProducts(),
       getImageCandidatesManifest(),
+      getImageApprovalState(),
     ]);
     const groups = groupProductsForImages(products);
 
-    // Mode 1: Single group re-search
+    // Mode 1: Single group re-search (stores override in tiny approval-state file for fast writes)
     if (groupKey) {
       const target = groups.find((g) => g.groupKey === groupKey);
       if (!target) {
         return NextResponse.json({ error: "Product group not found." }, { status: 404 });
       }
 
-      const existing = manifest.groups[groupKey] || {};
-      const effectiveQuery =
-        (query && String(query).trim()) ||
-        existing.query ||
-        target.searchQuery;
+      const baseSaved = manifest.groups[groupKey] || {};
+      const stateSaved = approvalState.groups[groupKey] || {};
+      const currentQuery = stateSaved.query || baseSaved.query || target.searchQuery;
+      const currentCandidates = stateSaved.candidates || baseSaved.candidates || [];
+      const currentPage = Number(stateSaved.searchPage || baseSaved.searchPage) || 1;
+
+      const effectiveQuery = (query && String(query).trim()) || currentQuery;
 
       const isSameQuery =
-        existing.query &&
-        existing.query.trim().toLowerCase() === effectiveQuery.toLowerCase();
+        currentQuery && currentQuery.trim().toLowerCase() === effectiveQuery.toLowerCase();
 
-      let nextPage = isSameQuery ? (Number(existing.searchPage) || 1) + 1 : 1;
+      let nextPage = isSameQuery ? currentPage + 1 : 1;
       if (nextPage > 5) nextPage = 1;
 
       const excludeUrls = isSameQuery
-        ? (existing.candidates || []).map((c) => c.imageUrl).filter(Boolean)
+        ? currentCandidates.map((c) => c.imageUrl).filter(Boolean)
         : [];
 
       let candidates = await fetchSerperImageCandidates(effectiveQuery, 6, {
@@ -66,22 +70,21 @@ export async function POST(request) {
         excludeUrls,
       });
 
-      // If page yielded nothing (end of results), wrap back to page 1 without exclusions
       if (candidates.length === 0 && nextPage > 1) {
         nextPage = 1;
         candidates = await fetchSerperImageCandidates(effectiveQuery, 6, { page: 1 });
       }
 
-      manifest.groups[groupKey] = {
-        ...existing,
+      approvalState.groups[groupKey] = {
+        ...stateSaved,
+        skipped: false,
         query: effectiveQuery,
         searchPage: nextPage,
         candidates,
         fetchedAt: new Date().toISOString(),
-        status: existing.status === "skipped" ? "ready" : existing.status || "ready",
       };
 
-      await saveImageCandidatesManifest(manifest);
+      await saveImageApprovalState(approvalState);
 
       return NextResponse.json({
         success: true,

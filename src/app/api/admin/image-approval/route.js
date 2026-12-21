@@ -7,16 +7,16 @@ import {
   makeWebpFilename,
 } from "@/lib/image-processing";
 import {
-  getImageCandidatesManifest,
-  saveImageCandidatesManifest,
+  getImageApprovalState,
+  saveImageApprovalState,
   fetchSerperImageCandidates,
 } from "@/lib/image-candidates-storage";
-import { getVariantGroupKey, buildSearchQuery } from "@/lib/product-grouping";
+import { getVariantGroupKey, buildSearchQuery, normalizeText } from "@/lib/product-grouping";
 
 /**
  * POST /api/admin/image-approval
  * Optimizes an approved image (URL or uploaded file) to WebP, saves it once to storage,
- * and applies it to all specified productIds in a single atomic catalog update.
+ * and updates all specified productIds in parallel. Never rewrites the 2MB candidates file.
  */
 export async function POST(request) {
   if (!verifyAdminSession(request)) {
@@ -28,6 +28,7 @@ export async function POST(request) {
     let groupKey = "";
     let productIds = [];
     let imageUrl = "";
+    let fallbackUrl = "";
     let rawBuffer = null;
     let sourceFilename = "product-image";
 
@@ -51,22 +52,11 @@ export async function POST(request) {
       groupKey = String(body?.groupKey || "").trim();
       productIds = Array.isArray(body?.productIds) ? body.productIds : [];
       imageUrl = String(body?.imageUrl || "").trim();
-      const fallbackUrl = String(body?.fallbackUrl || "").trim();
+      fallbackUrl = String(body?.fallbackUrl || "").trim();
       sourceFilename = groupKey || "product-image";
 
       if (!imageUrl) {
         return NextResponse.json({ error: "imageUrl is required." }, { status: 400 });
-      }
-
-      try {
-        rawBuffer = await downloadImageBuffer(imageUrl);
-      } catch (primaryErr) {
-        if (fallbackUrl && fallbackUrl !== imageUrl) {
-          console.warn(`Primary download failed (${primaryErr.message}), using fallback thumbnail.`);
-          rawBuffer = await downloadImageBuffer(fallbackUrl);
-        } else {
-          throw primaryErr;
-        }
       }
     }
 
@@ -75,20 +65,45 @@ export async function POST(request) {
       return NextResponse.json({ error: "At least one productId is required." }, { status: 400 });
     }
 
-    const optimized = await optimizeImageToWebP(rawBuffer);
-    const filename = makeWebpFilename(sourceFilename);
-    const publicUrl = await saveUploadedImage({
-      filename,
-      buffer: optimized.buffer,
-      contentType: "image/webp",
-    });
+    async function processAndUploadImage() {
+      let buf = rawBuffer;
+      if (!buf) {
+        try {
+          buf = await downloadImageBuffer(imageUrl);
+        } catch (primaryErr) {
+          if (fallbackUrl && fallbackUrl !== imageUrl) {
+            console.warn(`Primary download failed (${primaryErr.message}), using fallback thumbnail.`);
+            buf = await downloadImageBuffer(fallbackUrl);
+          } else {
+            throw primaryErr;
+          }
+        }
+      }
+      const optimized = await optimizeImageToWebP(buf);
+      const filename = makeWebpFilename(sourceFilename);
+      const publicUrl = await saveUploadedImage({
+        filename,
+        buffer: optimized.buffer,
+        contentType: "image/webp",
+      });
+      return { publicUrl, optimized };
+    }
 
-    const products = await getProducts();
+    // Run catalog read + lightweight state read + image download/WebP/upload in parallel
+    const [products, approvalState, uploadResult] = await Promise.all([
+      getProducts(),
+      groupKey ? getImageApprovalState() : Promise.resolve(null),
+      processAndUploadImage(),
+    ]);
+
+    const { publicUrl, optimized } = uploadResult;
     let updatedCount = 0;
+    const updatedProductIds = [];
 
     const updatedProducts = products.map((product) => {
       if (idSet.has(String(product.id))) {
         updatedCount += 1;
+        updatedProductIds.push(product.id);
         return {
           ...product,
           image: publicUrl,
@@ -101,52 +116,58 @@ export async function POST(request) {
       return NextResponse.json({ error: "No matching products found to update." }, { status: 404 });
     }
 
-    await saveProducts(updatedProducts);
+    let leftoverDisplayName = null;
+    let leftoverQuery = null;
+    let leftoverCandidates = null;
+    let remainingMissingCount = 0;
 
-    if (groupKey) {
-      const manifest = await getImageCandidatesManifest();
-      const existingGroup = manifest.groups[groupKey] || {};
+    if (groupKey && approvalState) {
       const remainingMissing = updatedProducts.filter(
         (p) => getVariantGroupKey(p.name) === groupKey && (!p.image || !p.image.trim())
       );
+      remainingMissingCount = remainingMissing.length;
 
       if (remainingMissing.length > 0) {
         const nextTarget = remainingMissing[0];
-        const nextQuery = buildSearchQuery(nextTarget.name, nextTarget.category);
-        let nextCandidates = existingGroup.candidates || [];
+        leftoverDisplayName = normalizeText(nextTarget.name);
+        leftoverQuery = buildSearchQuery(nextTarget.name, nextTarget.category);
 
         if ((process.env.SERPER_API_KEY || "").trim()) {
           try {
-            nextCandidates = await fetchSerperImageCandidates(nextQuery, 6);
+            leftoverCandidates = await fetchSerperImageCandidates(leftoverQuery, 6);
           } catch (fetchErr) {
             console.warn("Could not auto-fetch leftover variant candidates:", fetchErr.message);
           }
         }
 
-        manifest.groups[groupKey] = {
-          ...existingGroup,
-          query: nextQuery,
-          candidates: nextCandidates,
+        approvalState.groups[groupKey] = {
+          ...(approvalState.groups[groupKey] || {}),
+          skipped: false,
+          query: leftoverQuery,
+          ...(leftoverCandidates ? { candidates: leftoverCandidates } : {}),
           fetchedAt: new Date().toISOString(),
-          status: nextCandidates.length > 0 ? "ready" : "pending",
-          approvedUrl: null,
-          approvedAt: null,
         };
+
+        await Promise.all([saveProducts(updatedProducts), saveImageApprovalState(approvalState)]);
+      } else if (approvalState.groups[groupKey]) {
+        delete approvalState.groups[groupKey];
+        await Promise.all([saveProducts(updatedProducts), saveImageApprovalState(approvalState)]);
       } else {
-        manifest.groups[groupKey] = {
-          ...existingGroup,
-          status: "approved",
-          approvedUrl: publicUrl,
-          approvedAt: new Date().toISOString(),
-        };
+        await saveProducts(updatedProducts);
       }
-      await saveImageCandidatesManifest(manifest);
+    } else {
+      await saveProducts(updatedProducts);
     }
 
     return NextResponse.json({
       success: true,
       url: publicUrl,
       updatedCount,
+      updatedProductIds,
+      remainingMissingCount,
+      leftoverDisplayName,
+      leftoverQuery,
+      leftoverCandidates,
       originalSize: `${optimized.originalKb} KB`,
       optimizedSize: `${optimized.optimizedKb} KB`,
     });

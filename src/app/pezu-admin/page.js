@@ -105,6 +105,8 @@ export default function PezuAdminPage() {
   const [loadingProducts, setLoadingProducts] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("all");
+  const [currentPage, setCurrentPage] = useState(1);
+  const CATALOG_PAGE_SIZE = 50;
 
   /* ── Modal & Form State ── */
   const [modalOpen, setModalOpen] = useState(false);
@@ -504,6 +506,16 @@ export default function PezuAdminPage() {
     });
   }, [products, searchTerm, selectedCategory]);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, selectedCategory]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredProducts.length / CATALOG_PAGE_SIZE));
+  const pagedProducts = useMemo(() => {
+    const start = (currentPage - 1) * CATALOG_PAGE_SIZE;
+    return filteredProducts.slice(start, start + CATALOG_PAGE_SIZE);
+  }, [filteredProducts, currentPage]);
+
   const stats = useMemo(() => {
     const missingImages = products.filter((p) => !p.image || !p.image.trim()).length;
     return { total: products.length, missingImages };
@@ -666,7 +678,7 @@ export default function PezuAdminPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredProducts.map((p) => {
+                    {pagedProducts.map((p) => {
                       const badge = getCategoryBadge(p.category);
                       return (
                         <tr key={p.id} id={`cms-row-${p.id}`}>
@@ -764,7 +776,7 @@ export default function PezuAdminPage() {
 
               {/* Mobile / Tablet Cards View */}
               <div className={styles.mobileCardsList}>
-                {filteredProducts.map((p) => {
+                {pagedProducts.map((p) => {
                   const badge = getCategoryBadge(p.category);
                   return (
                     <div key={p.id} className={styles.mobileCard} id={`cms-mobile-card-${p.id}`}>
@@ -829,6 +841,42 @@ export default function PezuAdminPage() {
             </>
           )}
         </div>
+
+        {totalPages > 1 && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "12px",
+              marginTop: "18px",
+              padding: "12px 18px",
+              background: "#ffffff",
+              border: "1px solid var(--color-border)",
+              borderRadius: "var(--radius-md)",
+            }}
+          >
+            <button
+              type="button"
+              className={styles.cancelBtn}
+              disabled={currentPage <= 1}
+              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+            >
+              ← Previous
+            </button>
+            <span style={{ fontSize: "0.85rem", fontWeight: 600, color: "var(--color-text-secondary)" }}>
+              Page {currentPage} of {totalPages} ({filteredProducts.length} products)
+            </span>
+            <button
+              type="button"
+              className={styles.cancelBtn}
+              disabled={currentPage >= totalPages}
+              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+            >
+              Next →
+            </button>
+          </div>
+        )}
       </main>
 
       {/* ── ADD / EDIT MODAL ── */}

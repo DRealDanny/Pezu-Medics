@@ -5,7 +5,10 @@ import { isVercelBlobEnabled } from "./storage.js";
 const LOCAL_CANDIDATES_FILE = path.join(process.cwd(), "src", "data", "image-candidates.json");
 const BLOB_CANDIDATES_PATH = "data/image-candidates.json";
 
-let knownCandidatesBlobUrl = null;
+const LOCAL_STATE_FILE = path.join(process.cwd(), "src", "data", "image-approval-state.json");
+const BLOB_STATE_PATH = "data/image-approval-state.json";
+
+const blobUrlCache = new Map();
 
 /**
  * Watermarked / low-trust stock domains to exclude automatically from search results.
@@ -34,23 +37,22 @@ function createEmptyManifest() {
   };
 }
 
-/**
- * Load candidate & approval manifest from Vercel Blob or local src/data/image-candidates.json.
- */
-export async function getImageCandidatesManifest() {
+async function readBlobOrLocalJson(blobPath, localFile) {
   if (isVercelBlobEnabled()) {
     try {
-      const { list } = await import("@vercel/blob");
-      if (!knownCandidatesBlobUrl) {
-        const { blobs } = await list({ prefix: BLOB_CANDIDATES_PATH });
+      let cachedUrl = blobUrlCache.get(blobPath);
+      if (!cachedUrl) {
+        const { list } = await import("@vercel/blob");
+        const { blobs } = await list({ prefix: blobPath });
         if (blobs && blobs.length > 0) {
-          const exact = blobs.find((b) => b.pathname === BLOB_CANDIDATES_PATH) || blobs[0];
-          knownCandidatesBlobUrl = exact.url;
+          const exact = blobs.find((b) => b.pathname === blobPath) || blobs[0];
+          cachedUrl = exact.url;
+          blobUrlCache.set(blobPath, cachedUrl);
         }
       }
 
-      if (knownCandidatesBlobUrl) {
-        const res = await fetch(`${knownCandidatesBlobUrl}?t=${Date.now()}`, {
+      if (cachedUrl) {
+        const res = await fetch(`${cachedUrl}?t=${Date.now()}`, {
           cache: "no-store",
           headers: { "Cache-Control": "no-cache, no-store, must-revalidate" },
         });
@@ -62,12 +64,12 @@ export async function getImageCandidatesManifest() {
         }
       }
     } catch (err) {
-      console.warn("Vercel Blob read error for image-candidates:", err.message);
+      console.warn(`Vercel Blob read error for ${blobPath}:`, err.message);
     }
   }
 
   try {
-    const raw = await readFile(LOCAL_CANDIDATES_FILE, "utf-8");
+    const raw = await readFile(localFile, "utf-8");
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && parsed.groups) {
       return parsed;
@@ -79,30 +81,28 @@ export async function getImageCandidatesManifest() {
   return createEmptyManifest();
 }
 
-/**
- * Save candidate & approval manifest to Vercel Blob and/or local disk.
- */
-export async function saveImageCandidatesManifest(manifest) {
+async function writeBlobAndLocalJson(blobPath, localFile, manifest, pretty = false) {
   const payload = {
     updatedAt: new Date().toISOString(),
     groups: manifest?.groups || {},
   };
+  const serialized = pretty ? JSON.stringify(payload, null, 2) : JSON.stringify(payload);
 
   if (isVercelBlobEnabled()) {
     const { put } = await import("@vercel/blob");
-    const blob = await put(BLOB_CANDIDATES_PATH, JSON.stringify(payload, null, 2), {
+    const blob = await put(blobPath, serialized, {
       access: "public",
       contentType: "application/json",
       addRandomSuffix: false,
       allowOverwrite: true,
       cacheControlMaxAge: 0,
     });
-    knownCandidatesBlobUrl = blob.url;
+    blobUrlCache.set(blobPath, blob.url);
   }
 
   try {
-    await mkdir(path.dirname(LOCAL_CANDIDATES_FILE), { recursive: true });
-    await writeFile(LOCAL_CANDIDATES_FILE, JSON.stringify(payload, null, 2), "utf-8");
+    await mkdir(path.dirname(localFile), { recursive: true });
+    await writeFile(localFile, serialized, "utf-8");
   } catch (fsErr) {
     if (!isVercelBlobEnabled()) {
       throw fsErr;
@@ -110,6 +110,34 @@ export async function saveImageCandidatesManifest(manifest) {
   }
 
   return payload;
+}
+
+/**
+ * Load candidate search results from Vercel Blob or local src/data/image-candidates.json.
+ */
+export function getImageCandidatesManifest() {
+  return readBlobOrLocalJson(BLOB_CANDIDATES_PATH, LOCAL_CANDIDATES_FILE);
+}
+
+/**
+ * Save candidate search results (used by batch fetch and Re-search).
+ */
+export function saveImageCandidatesManifest(manifest) {
+  return writeBlobAndLocalJson(BLOB_CANDIDATES_PATH, LOCAL_CANDIDATES_FILE, manifest, false);
+}
+
+/**
+ * Load lightweight per-group state overrides (skipped, custom query, leftover candidates).
+ */
+export function getImageApprovalState() {
+  return readBlobOrLocalJson(BLOB_STATE_PATH, LOCAL_STATE_FILE);
+}
+
+/**
+ * Save lightweight per-group state overrides (<5KB, instant writes on Skip/Approve/Remove).
+ */
+export function saveImageApprovalState(state) {
+  return writeBlobAndLocalJson(BLOB_STATE_PATH, LOCAL_STATE_FILE, state, true);
 }
 
 /**
@@ -163,7 +191,6 @@ export async function fetchSerperImageCandidates(
     );
     if (isBlocked) continue;
 
-    // Skip tiny icons or SVG/base64 placeholders
     if (lowerUrl.endsWith(".svg") || lowerUrl.startsWith("data:")) continue;
     if (item.imageWidth && item.imageWidth < 200) continue;
     if (item.imageHeight && item.imageHeight < 200) continue;
