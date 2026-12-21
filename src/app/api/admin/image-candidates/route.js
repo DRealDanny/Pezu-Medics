@@ -4,7 +4,8 @@ import { getProducts } from "@/lib/storage";
 import { groupProductsForImages, buildSearchQuery, normalizeText } from "@/lib/product-grouping";
 import {
   getImageCandidatesManifest,
-  saveImageCandidatesManifest,
+  getImageApprovalState,
+  saveImageApprovalState,
 } from "@/lib/image-candidates-storage";
 
 const NO_STORE_HEADERS = {
@@ -14,7 +15,7 @@ const NO_STORE_HEADERS = {
 
 /**
  * GET /api/admin/image-candidates
- * Returns grouped products merged with candidate search results & approval status.
+ * Returns grouped products merged with candidate search results & lightweight approval state.
  */
 export async function GET(request) {
   if (!verifyAdminSession(request)) {
@@ -22,71 +23,65 @@ export async function GET(request) {
   }
 
   try {
-    const [products, manifest] = await Promise.all([
+    const [products, manifest, approvalState] = await Promise.all([
       getProducts(),
       getImageCandidatesManifest(),
+      getImageApprovalState(),
     ]);
 
     const rawGroups = groupProductsForImages(products);
     const savedGroups = manifest?.groups || {};
-    let healedStaleManifest = false;
+    const stateGroups = approvalState?.groups || {};
 
     const groups = rawGroups.map((group) => {
       const saved = savedGroups[group.groupKey] || {};
+      const override = stateGroups[group.groupKey] || {};
+
       const missingProducts = group.products.filter((p) => !p.image || !p.image.trim());
       const missingCount = missingProducts.length;
       const withImageCount = group.products.length - missingCount;
       const activeImage = group.products.find((p) => p.image && p.image.trim())?.image || "";
-      const hasCandidates = Array.isArray(saved.candidates) && saved.candidates.length > 0;
+
+      const candidates = Array.isArray(override.candidates)
+        ? override.candidates
+        : Array.isArray(saved.candidates)
+        ? saved.candidates
+        : [];
+      const hasCandidates = candidates.length > 0;
       const isPartialLeftover = withImageCount > 0 && missingCount > 0;
 
-      // Focus title & default search query on the remaining missing variant when partially covered
       const focusProduct = isPartialLeftover ? missingProducts[0] : group.products[0];
       const focusDisplayName = focusProduct ? normalizeText(focusProduct.name) : group.displayName;
       const focusDefaultQuery = focusProduct
         ? buildSearchQuery(focusProduct.name, focusProduct.category)
         : group.searchQuery;
 
-      // Auto-heal stale approvedUrl/status if all images in this group were removed from catalog
-      if (withImageCount === 0 && (saved.approvedUrl || saved.status === "approved")) {
-        manifest.groups[group.groupKey] = {
-          ...saved,
-          approvedUrl: null,
-          approvedAt: null,
-          status: hasCandidates ? "ready" : "pending",
-        };
-        healedStaleManifest = true;
-      }
+      const isSkipped =
+        override.skipped !== undefined ? Boolean(override.skipped) : saved.status === "skipped";
 
       return {
         groupKey: group.groupKey,
         displayName: focusDisplayName,
         category: group.category,
-        searchQuery: saved.query || focusDefaultQuery,
+        searchQuery: override.query || saved.query || focusDefaultQuery,
         defaultSearchQuery: focusDefaultQuery,
         products: group.products,
         totalCount: group.products.length,
         missingCount,
         withImageCount,
-        candidates: Array.isArray(saved.candidates) ? saved.candidates : [],
+        candidates,
         status:
           missingCount === 0
             ? "approved"
-            : saved.status === "skipped"
+            : isSkipped
             ? "skipped"
             : hasCandidates
             ? "ready"
             : "pending",
-        fetchedAt: saved.fetchedAt || null,
+        fetchedAt: override.fetchedAt || saved.fetchedAt || null,
         approvedUrl: activeImage || null,
       };
     });
-
-    if (healedStaleManifest) {
-      saveImageCandidatesManifest(manifest).catch((err) =>
-        console.warn("Could not persist healed image-candidates manifest:", err.message)
-      );
-    }
 
     return NextResponse.json(
       {
@@ -94,7 +89,7 @@ export async function GET(request) {
         missingProducts: products.filter((p) => !p.image || !p.image.trim()).length,
         totalGroups: groups.length,
         serperConfigured: Boolean((process.env.SERPER_API_KEY || "").trim()),
-        updatedAt: manifest?.updatedAt || null,
+        updatedAt: approvalState?.updatedAt || manifest?.updatedAt || null,
         groups,
       },
       { headers: NO_STORE_HEADERS }
@@ -110,7 +105,7 @@ export async function GET(request) {
 
 /**
  * PATCH /api/admin/image-candidates
- * Update group status (skip / unskip) or save a custom search query.
+ * Fast lightweight update for group skip/restore or custom search query (<5KB state file).
  */
 export async function PATCH(request) {
   if (!verifyAdminSession(request)) {
@@ -125,17 +120,17 @@ export async function PATCH(request) {
       return NextResponse.json({ error: "groupKey is required." }, { status: 400 });
     }
 
-    const manifest = await getImageCandidatesManifest();
-    const current = manifest.groups[groupKey] || {};
+    const state = await getImageApprovalState();
+    const current = state.groups[groupKey] || {};
 
     const updated = {
       ...current,
-      ...(status !== undefined ? { status } : {}),
+      ...(status !== undefined ? { skipped: status === "skipped" } : {}),
       ...(query !== undefined ? { query: String(query).trim() } : {}),
     };
 
-    manifest.groups[groupKey] = updated;
-    await saveImageCandidatesManifest(manifest);
+    state.groups[groupKey] = updated;
+    await saveImageApprovalState(state);
 
     return NextResponse.json({ success: true, groupKey, data: updated });
   } catch (error) {

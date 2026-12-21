@@ -594,6 +594,51 @@ export default function ImageApprovalPage() {
     }
   }
 
+  function applyApprovalLocally(groupKey, json) {
+    const updatedIdSet = new Set((json.updatedProductIds || []).map((id) => String(id)));
+    setData((prev) => {
+      let nextMissingTotal = 0;
+      const nextGroups = prev.groups.map((g) => {
+        if (g.groupKey !== groupKey) {
+          nextMissingTotal += g.missingCount;
+          return g;
+        }
+
+        const nextProducts = g.products.map((p) =>
+          updatedIdSet.has(String(p.id)) ? { ...p, image: json.url } : p
+        );
+        const nextMissingCount = nextProducts.filter((p) => !p.image || !p.image.trim()).length;
+        const nextWithImageCount = nextProducts.length - nextMissingCount;
+        nextMissingTotal += nextMissingCount;
+
+        return {
+          ...g,
+          products: nextProducts,
+          missingCount: nextMissingCount,
+          withImageCount: nextWithImageCount,
+          displayName: json.leftoverDisplayName || g.displayName,
+          searchQuery: json.leftoverQuery || g.searchQuery,
+          candidates: Array.isArray(json.leftoverCandidates)
+            ? json.leftoverCandidates
+            : g.candidates,
+          status:
+            nextMissingCount === 0
+              ? "approved"
+              : (json.leftoverCandidates?.length || g.candidates.length) > 0
+              ? "ready"
+              : "pending",
+          approvedUrl: json.url,
+        };
+      });
+
+      return {
+        ...prev,
+        missingProducts: nextMissingTotal,
+        groups: nextGroups,
+      };
+    });
+  }
+
   async function handleApproveUrl(groupKey, productIds, imageUrl, fallbackUrl = "") {
     setBusyKey(groupKey);
     try {
@@ -605,10 +650,10 @@ export default function ImageApprovalPage() {
       });
       const json = await res.json().catch(() => ({}));
       if (res.ok && json.success) {
+        applyApprovalLocally(groupKey, json);
         showToast(
           `Saved WebP (${json.optimizedSize}) & applied to ${json.updatedCount} product(s).`
         );
-        await loadCandidates();
         return true;
       } else {
         showToast(json.error || "Could not process selected image.", "error");
@@ -637,10 +682,10 @@ export default function ImageApprovalPage() {
       });
       const json = await res.json().catch(() => ({}));
       if (res.ok && json.success) {
+        applyApprovalLocally(groupKey, json);
         showToast(
           `Uploaded WebP (${json.optimizedSize}) & applied to ${json.updatedCount} product(s).`
         );
-        await loadCandidates();
         return true;
       } else {
         showToast(json.error || "Failed to upload image.", "error");
@@ -725,7 +770,30 @@ export default function ImageApprovalPage() {
   }
 
   async function handleSkipToggle(groupKey, status) {
-    setBusyKey(groupKey);
+    const previousGroup = data.groups.find((g) => g.groupKey === groupKey);
+    const prevStatus = previousGroup?.status;
+
+    // Optimistic instant update
+    setData((prev) => ({
+      ...prev,
+      groups: prev.groups.map((g) =>
+        g.groupKey === groupKey
+          ? {
+              ...g,
+              status:
+                status === "skipped"
+                  ? "skipped"
+                  : g.missingCount === 0
+                  ? "approved"
+                  : g.candidates.length > 0
+                  ? "ready"
+                  : "pending",
+            }
+          : g
+      ),
+    }));
+    showToast(status === "skipped" ? "Group skipped for later." : "Group restored.");
+
     try {
       const res = await fetch("/api/admin/image-candidates", {
         method: "PATCH",
@@ -733,14 +801,20 @@ export default function ImageApprovalPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ groupKey, status }),
       });
-      if (res.ok) {
-        showToast(status === "skipped" ? "Group skipped for later." : "Group restored.");
-        await loadCandidates();
+      if (!res.ok) {
+        throw new Error("PATCH failed");
       }
     } catch {
+      // Revert on failure
+      if (prevStatus !== undefined) {
+        setData((prev) => ({
+          ...prev,
+          groups: prev.groups.map((g) =>
+            g.groupKey === groupKey ? { ...g, status: prevStatus } : g
+          ),
+        }));
+      }
       showToast("Could not update group status.", "error");
-    } finally {
-      setBusyKey(null);
     }
   }
 

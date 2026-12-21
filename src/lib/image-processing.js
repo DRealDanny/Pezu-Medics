@@ -94,7 +94,7 @@ function assertPublicHttpUrl(rawUrl) {
 /**
  * Download an external image URL into a Buffer with timeout and content-type validation.
  */
-export async function downloadImageBuffer(imageUrl, timeoutMs = 15000) {
+export async function downloadImageBuffer(imageUrl, timeoutMs = 8000) {
   const safeUrl = assertPublicHttpUrl(imageUrl);
 
   const controller = new AbortController();

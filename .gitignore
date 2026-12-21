@@ -50,3 +50,4 @@ next-env.d.ts
 # local bulk image sourcing cache & approvals
 scripts/.image-*
 src/data/image-candidates.json
+src/data/image-approval-state.json
