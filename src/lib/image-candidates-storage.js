@@ -115,7 +115,11 @@ export async function saveImageCandidatesManifest(manifest) {
 /**
  * Query Serper.dev Google Images API for clean, unwatermarked product candidates.
  */
-export async function fetchSerperImageCandidates(query, maxResults = 6) {
+export async function fetchSerperImageCandidates(
+  query,
+  maxResults = 6,
+  { page = 1, excludeUrls = [] } = {}
+) {
   const apiKey = (process.env.SERPER_API_KEY || "").trim();
   if (!apiKey) {
     throw new Error(
@@ -132,6 +136,7 @@ export async function fetchSerperImageCandidates(query, maxResults = 6) {
     body: JSON.stringify({
       q: query,
       num: 15,
+      page: Math.max(1, Number(page) || 1),
     }),
   });
 
@@ -144,7 +149,7 @@ export async function fetchSerperImageCandidates(query, maxResults = 6) {
   const images = Array.isArray(data?.images) ? data.images : [];
 
   const filtered = [];
-  const seenUrls = new Set();
+  const seenUrls = new Set(excludeUrls);
 
   for (const item of images) {
     const url = String(item?.imageUrl || "").trim();

@@ -250,14 +250,14 @@ function GroupApprovalCard({
         <button
           type="submit"
           className={styles.tinyBtn}
-          disabled={isBusy || !serperConfigured}
+          disabled={isBusy}
           title={
             serperConfigured
               ? "Fetch fresh candidates with this query"
-              : "Configure SERPER_API_KEY to re-search from CMS"
+              : "Requires SERPER_API_KEY in environment variables"
           }
         >
-          {isBusy ? "Working…" : "Re-search"}
+          {isBusy ? "Searching…" : "Re-search"}
         </button>
       </form>
 
@@ -655,6 +655,13 @@ export default function ImageApprovalPage() {
   }
 
   async function handleResearch(groupKey, query) {
+    if (!data.serperConfigured) {
+      showToast(
+        "Re-search requires SERPER_API_KEY in Vercel Environment Variables.",
+        "error"
+      );
+      return;
+    }
     setBusyKey(groupKey);
     try {
       const res = await fetch("/api/admin/image-sourcing", {
@@ -665,8 +672,23 @@ export default function ImageApprovalPage() {
       });
       const json = await res.json().catch(() => ({}));
       if (res.ok && json.success) {
-        showToast(`Fetched ${json.candidates?.length || 0} candidates for "${json.query}".`);
-        await loadCandidates();
+        // Immediately update group candidates & query in UI without waiting for Blob roundtrip
+        setData((prev) => ({
+          ...prev,
+          groups: prev.groups.map((g) =>
+            g.groupKey === groupKey
+              ? {
+                  ...g,
+                  searchQuery: json.query || query,
+                  candidates: Array.isArray(json.candidates) ? json.candidates : g.candidates,
+                  status: g.status === "skipped" ? "ready" : g.status,
+                }
+              : g
+          ),
+        }));
+        showToast(
+          `Loaded ${json.candidates?.length || 0} fresh candidate(s) for "${json.query}" (page ${json.searchPage || 1}).`
+        );
       } else {
         showToast(json.error || "Failed to fetch candidates.", "error");
       }
@@ -833,18 +855,6 @@ export default function ImageApprovalPage() {
             <span className={styles.kpiSub}>optimized WebP assigned</span>
           </div>
         </section>
-
-        {/* Serper Setup Notice when key isn't configured */}
-        {!data.serperConfigured && (
-          <div className={styles.setupBanner}>
-            <div>
-              <strong>Candidate Search Key Not Set:</strong> Add <code>SERPER_API_KEY</code> to your{" "}
-              <code>.env.local</code> / Vercel env vars (free 2,500 searches at serper.dev) and run{" "}
-              <code>npm run images:fetch</code> or click <strong>Fetch Next Batch</strong>. You can
-              still drag-and-drop, paste (<code>Ctrl+V</code>), or paste URLs on any card right now.
-            </div>
-          </div>
-        )}
 
         {/* Search & Batch Controls */}
         <section className={adminStyles.controlsBar}>
